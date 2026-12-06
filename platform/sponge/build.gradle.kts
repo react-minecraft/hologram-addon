@@ -15,7 +15,7 @@ val commonResourceFiles = rootProject.fileTree("common/src/main/resources").matc
 val addonDescriptorProperties = mapOf(
     "version" to project.version.toString(),
     "description" to project.description.orEmpty(),
-    "name" to rootProject.name
+    "name" to "hologram-addon"
 )
 
 dependencies {
