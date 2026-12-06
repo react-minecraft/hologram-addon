@@ -1,3 +1,4 @@
+import com.diffplug.gradle.spotless.SpotlessExtension
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import org.gradle.kotlin.dsl.invoke
 import org.gradle.kotlin.dsl.withType
@@ -18,6 +19,35 @@ subprojects {
     apply(plugin = "java-library")
     apply(plugin = "maven-publish")
     apply(plugin = "com.gradleup.shadow")
+    apply(plugin = "com.diffplug.spotless")
+
+    extensions.configure<SpotlessExtension> {
+
+        lineEndings = com.diffplug.spotless.LineEnding.UNIX
+
+        java {
+
+            endWithNewline()
+            leadingTabsToSpaces(4)
+
+            removeUnusedImports()
+
+            trimTrailingWhitespace()
+            targetExclude("build/generated/**/*")
+
+        }
+
+        groovyGradle {
+
+            endWithNewline()
+
+            leadingTabsToSpaces(4)
+
+            trimTrailingWhitespace()
+
+        }
+
+    }
 
     group = rootProject.group
     version = rootProject.version
