@@ -8,6 +8,10 @@ plugins {
     alias(libs.plugins.fabric.loom)
 }
 
+loom {
+    serverOnlyMinecraftJar()
+}
+
 repositories {
     maven("https://maven.fabricmc.net/")
     maven("https://repo.codemc.io/repository/maven-releases/")
