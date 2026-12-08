@@ -5,12 +5,15 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Owns the viewer and packet state of a single target hologram.
@@ -19,27 +22,111 @@ import java.util.UUID;
 public abstract class TargetedHologram implements Hologram {
 
     private final Set<Player> viewers = new ObjectOpenHashSet<>();
+    private final Set<UUID> activeViewerIds = ConcurrentHashMap.newKeySet();
     private final Map<UUID, Long> revisions = new HashMap<>();
+    private final AtomicLong revisionCounter = new AtomicLong();
 
     protected final Player target;
+    protected final UUID targetId;
 
     private boolean displayed;
-    private boolean closed;
-    private long revision;
-    private Set<Player> tracked = Set.of();
-    private long trackedAt = Long.MIN_VALUE;
+    private volatile boolean hasViewers;
+    private volatile boolean closed;
+    private volatile @Nullable UUID targetWorldId;
+    private volatile Set<UUID> trackedIds = Set.of();
+    private volatile long trackedAt = Long.MIN_VALUE;
 
     protected TargetedHologram(
         final @NotNull Player target
     ) {
 
         this.target = target;
+        this.targetId = target.getUniqueId();
 
     }
 
-    public final synchronized long nextRevision() {
+    public final long nextRevision() {
 
-        return ++this.revision;
+        return this.revisionCounter.incrementAndGet();
+
+    }
+
+    public final boolean isClosed() {
+
+        return this.closed;
+
+    }
+
+    public final boolean hasActiveViewer(
+        final @NotNull UUID viewerId
+    ) {
+
+        return this.activeViewerIds.contains(viewerId);
+
+    }
+
+    /**
+     * Tells whether the cached tracker snapshot is newer than {@code maxAgeNanos}.
+     *
+     * @param maxAgeNanos maximum snapshot age in nanoseconds
+     * @return {@code true} when a recent snapshot is available
+     */
+    public final boolean hasFreshTracking(
+        final long maxAgeNanos
+    ) {
+
+        final long at = this.trackedAt;
+        return at != Long.MIN_VALUE && System.nanoTime() - at < maxAgeNanos;
+
+    }
+
+    /**
+     * Lock-free visibility check against the last tracker snapshot refreshed on the target's thread.
+     *
+     * @param viewerId      viewer unique id
+     * @param viewerWorldId viewer's cached world id
+     * @param maxAgeNanos   maximum snapshot age in nanoseconds
+     * @return {@code true} when the viewer is in the same world and tracks this target
+     */
+    public final boolean isFreshlyTrackedBy(
+        final @NotNull UUID viewerId,
+        final @NotNull UUID viewerWorldId,
+        final long maxAgeNanos
+    ) {
+
+        final UUID worldId = this.targetWorldId;
+
+        if (worldId == null || !worldId.equals(viewerWorldId) || !this.hasFreshTracking(maxAgeNanos)) {
+            return false;
+        }
+
+        return viewerId.equals(this.targetId) || this.trackedIds.contains(viewerId);
+
+    }
+
+    /**
+     * Refreshes the target's world and tracked viewer ids on the target's entity scheduler.
+     *
+     * @param maxAgeNanos maximum snapshot age in nanoseconds
+     */
+    public final void refreshTracking(
+        final long maxAgeNanos
+    ) {
+
+        final long now = System.nanoTime();
+        this.targetWorldId = this.target.getWorld().getUID();
+
+        if (this.trackedAt == Long.MIN_VALUE || now - this.trackedAt >= maxAgeNanos) {
+            final Set<Player> players = this.target.getTrackedPlayers();
+            final Set<UUID> ids = new ObjectOpenHashSet<>(players.size());
+
+            for (final Player player : players) {
+                ids.add(player.getUniqueId());
+            }
+
+            this.trackedIds = ids;
+            this.trackedAt = now;
+        }
 
     }
 
@@ -52,19 +139,50 @@ public abstract class TargetedHologram implements Hologram {
      *
      * @since 1.3.0
      */
-    public final synchronized boolean trackedBy(
+    public final boolean trackedBy(
         final @NotNull Player viewer,
         final long maxAgeNanos
     ) {
 
-        final long now = System.nanoTime();
+        this.refreshTracking(maxAgeNanos);
+        final UUID viewerId = viewer.getUniqueId();
+        return viewerId.equals(this.targetId) || this.trackedIds.contains(viewerId);
 
-        if (now - this.trackedAt >= maxAgeNanos || this.trackedAt == Long.MIN_VALUE) {
-            this.tracked = this.target.getTrackedPlayers();
-            this.trackedAt = now;
+    }
+
+    /**
+     * Attempts to push updated text lines to an already-spawned viewer without touching the server thread.
+     *
+     * @param viewerId viewer unique id
+     * @param lines    rendered hologram lines
+     * @param revision monotonic update revision
+     * @return {@code true} when handled asynchronously (or superseded by a newer revision)
+     */
+    public boolean tryAsyncUpdateViewer(
+        final @NotNull UUID viewerId,
+        final @NotNull List<Component> lines,
+        final long revision
+    ) {
+
+        return false;
+
+    }
+
+    protected final synchronized AsyncRevision reserveAsyncRevision(
+        final @NotNull UUID viewerId,
+        final long revision
+    ) {
+
+        if (this.closed || !this.activeViewerIds.contains(viewerId)) {
+            return AsyncRevision.NEEDS_SYNC;
         }
 
-        return this.tracked.contains(viewer);
+        if (revision < this.revisions.getOrDefault(viewerId, 0L)) {
+            return AsyncRevision.STALE;
+        }
+
+        this.revisions.put(viewerId, revision);
+        return AsyncRevision.SEND;
 
     }
 
@@ -83,8 +201,10 @@ public abstract class TargetedHologram implements Hologram {
 
         if (!viewer.isOnline()) {
             this.revisions.remove(uuid);
+            this.activeViewerIds.remove(uuid);
 
             if (this.viewers.remove(viewer)) {
+                this.hasViewers = !this.viewers.isEmpty();
                 this.hideFrom(viewer);
             }
 
@@ -99,10 +219,17 @@ public abstract class TargetedHologram implements Hologram {
 
         if (visible) {
             this.viewers.add(viewer);
+            this.activeViewerIds.add(uuid);
+            this.hasViewers = true;
             this.displayed = true;
             this.showTo(viewer, lines);
-        } else if (this.viewers.remove(viewer)) {
-            this.hideFrom(viewer);
+        } else {
+            this.activeViewerIds.remove(uuid);
+
+            if (this.viewers.remove(viewer)) {
+                this.hasViewers = !this.viewers.isEmpty();
+                this.hideFrom(viewer);
+            }
         }
 
     }
@@ -114,15 +241,18 @@ public abstract class TargetedHologram implements Hologram {
         final UUID uuid = viewer.getUniqueId();
 
         if (viewer.isOnline()) {
-            this.revisions.put(uuid, ++this.revision);
+            this.revisions.put(uuid, this.revisionCounter.incrementAndGet());
         } else {
             this.revisions.remove(uuid);
         }
+
+        this.activeViewerIds.remove(uuid);
 
         if (!this.viewers.remove(viewer)) {
             return;
         }
 
+        this.hasViewers = !this.viewers.isEmpty();
         this.hideFrom(viewer);
 
     }
@@ -134,6 +264,7 @@ public abstract class TargetedHologram implements Hologram {
 
         if (!this.displayed) {
             this.viewers.clear();
+            this.activeViewerIds.clear();
             this.revisions.clear();
             return;
         }
@@ -145,23 +276,35 @@ public abstract class TargetedHologram implements Hologram {
         }
 
         this.viewers.clear();
+        this.activeViewerIds.clear();
         this.revisions.clear();
+        this.hasViewers = false;
 
     }
 
-    public final synchronized boolean move() {
+    public final boolean move() {
 
         if (this.closed) {
             return false;
         }
 
-        this.prepareMove();
-
-        for (final Player viewer : this.viewers) {
-            this.moveTo(viewer);
+        if (!this.hasViewers) {
+            return true;
         }
 
-        return true;
+        synchronized (this) {
+            if (this.closed) {
+                return false;
+            }
+
+            this.prepareMove();
+
+            for (final Player viewer : this.viewers) {
+                this.moveTo(viewer);
+            }
+
+            return true;
+        }
 
     }
 
@@ -183,5 +326,13 @@ public abstract class TargetedHologram implements Hologram {
     public abstract void hideFrom(
         @NotNull Player viewer
     );
+
+    protected enum AsyncRevision {
+
+        SEND,
+        STALE,
+        NEEDS_SYNC
+
+    }
 
 }

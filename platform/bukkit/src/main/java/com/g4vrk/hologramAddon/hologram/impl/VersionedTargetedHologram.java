@@ -11,6 +11,7 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Routes hologram rendering between {@code TextDisplay} and armor-stand backends per client version.
@@ -31,6 +32,31 @@ public final class VersionedTargetedHologram extends TargetedHologram {
         super(target);
         this.modern = new ModernTargetedHologram(target, modernHologramConfiguration, createTeam);
         this.legacy = new LegacyTargetedHologram(target, legacyHologramConfiguration, createTeam);
+
+    }
+
+    @Override
+    public boolean tryAsyncUpdateViewer(
+        final @NotNull UUID viewerId,
+        final @NotNull List<Component> lines,
+        final long revision
+    ) {
+
+        if (!this.modern.hasViewer(viewerId) || this.isClosed()) {
+            return false;
+        }
+
+        final AsyncRevision decision = this.reserveAsyncRevision(viewerId, revision);
+
+        if (decision == AsyncRevision.NEEDS_SYNC) {
+            return false;
+        }
+
+        if (decision == AsyncRevision.STALE) {
+            return true;
+        }
+
+        return this.modern.sendAsyncText(viewerId, lines);
 
     }
 

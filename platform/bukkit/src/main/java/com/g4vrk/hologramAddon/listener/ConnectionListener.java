@@ -1,30 +1,37 @@
 package com.g4vrk.hologramAddon.listener;
 
-import com.g4vrk.hologramAddon.manager.HologramViewerManager;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
- * Registers and unregisters hologram viewers on join and quit.
+ * Registers, updates and unregisters hologram viewer state on join, world change and quit.
  */
 @ApiStatus.Internal
 public final class ConnectionListener implements Listener {
 
-    private final HologramViewerManager hologramViewerManager;
+    private final Consumer<Player> onJoin;
+    private final Consumer<Player> onRefresh;
+    private final Consumer<UUID> onQuit;
 
     public ConnectionListener(
-        final @NotNull HologramViewerManager hologramViewerManager
+        final @NotNull Consumer<Player> onJoin,
+        final @NotNull Consumer<Player> onRefresh,
+        final @NotNull Consumer<UUID> onQuit
     ) {
 
-        this.hologramViewerManager = hologramViewerManager;
+        this.onJoin = onJoin;
+        this.onRefresh = onRefresh;
+        this.onQuit = onQuit;
 
     }
 
@@ -33,8 +40,16 @@ public final class ConnectionListener implements Listener {
         final @NotNull PlayerJoinEvent event
     ) {
 
-        final Player player = event.getPlayer();
-        this.hologramViewerManager.add(player.getUniqueId());
+        this.onJoin.accept(event.getPlayer());
+
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerChangedWorld(
+        final @NotNull PlayerChangedWorldEvent event
+    ) {
+
+        this.onRefresh.accept(event.getPlayer());
 
     }
 
@@ -43,9 +58,7 @@ public final class ConnectionListener implements Listener {
         final @NotNull PlayerQuitEvent event
     ) {
 
-        final Player player = event.getPlayer();
-        final UUID uniqueId = player.getUniqueId();
-        this.hologramViewerManager.remove(uniqueId);
+        this.onQuit.accept(event.getPlayer().getUniqueId());
 
     }
 

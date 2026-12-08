@@ -8,6 +8,7 @@ import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.protocol.world.Location;
 import com.github.retrooper.packetevents.util.Vector3f;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
@@ -29,6 +30,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -47,15 +49,19 @@ public final class ModernTargetedHologram extends TargetedHologram {
     private final int entityId = ENTITY_ID_COUNTER.getAndDecrement();
     private final UUID entityUniqueId = UUID.randomUUID();
     private final Set<UUID> spawnedFor = new ObjectOpenHashSet<>();
+    private final ConcurrentHashMap<UUID, ViewerSession> asyncViewers = new ConcurrentHashMap<>();
     private final Set<UUID> teamCreatedFor = new ObjectOpenHashSet<>();
     private final String teamName = "mh_" + Integer.toUnsignedString(this.entityId, 36);
+    private final Object metadataLock = new Object();
 
     private int[] lastPassengers = new int[0];
     private boolean passengersChanged;
     private @Nullable List<Component> cachedLines;
     private @Nullable Component cachedText;
-    private @Nullable List<EntityData<?>> cachedModernMetadata;
-    private @Nullable List<EntityData<?>> cachedLegacyDisplayMetadata;
+    private @Nullable List<EntityData<?>> cachedModernFullMetadata;
+    private @Nullable List<EntityData<?>> cachedLegacyFullMetadata;
+    private @Nullable List<EntityData<?>> cachedModernTextMetadata;
+    private @Nullable List<EntityData<?>> cachedLegacyTextMetadata;
 
     public ModernTargetedHologram(
         final @NotNull Player target,
@@ -76,7 +82,53 @@ public final class ModernTargetedHologram extends TargetedHologram {
         final @NotNull UUID viewerId
     ) {
 
-        return this.spawnedFor.contains(viewerId);
+        return this.asyncViewers.containsKey(viewerId);
+
+    }
+
+    boolean sendAsyncText(
+        final @NotNull UUID viewerId,
+        final @NotNull List<Component> lines
+    ) {
+
+        final ViewerSession session = this.asyncViewers.get(viewerId);
+
+        if (session == null || this.isClosed()) {
+            return false;
+        }
+
+        final List<EntityData<?>> metadata = this.textMetadataFor(session.pre1202(), lines);
+        session.user().sendPacket(new WrapperPlayServerEntityMetadata(this.entityId, metadata));
+        return true;
+
+    }
+
+    @Override
+    public boolean tryAsyncUpdateViewer(
+        final @NotNull UUID viewerId,
+        final @NotNull List<Component> lines,
+        final long revision
+    ) {
+
+        final ViewerSession session = this.asyncViewers.get(viewerId);
+
+        if (session == null || this.isClosed()) {
+            return false;
+        }
+
+        final AsyncRevision decision = this.reserveAsyncRevision(viewerId, revision);
+
+        if (decision == AsyncRevision.NEEDS_SYNC) {
+            return false;
+        }
+
+        if (decision == AsyncRevision.STALE) {
+            return true;
+        }
+
+        final List<EntityData<?>> metadata = this.textMetadataFor(session.pre1202(), lines);
+        session.user().sendPacket(new WrapperPlayServerEntityMetadata(this.entityId, metadata));
+        return true;
 
     }
 
@@ -93,7 +145,7 @@ public final class ModernTargetedHologram extends TargetedHologram {
             this.spawn(viewer);
         }
 
-        this.update(viewer, lines);
+        this.update(viewer, lines, firstDisplay);
 
     }
 
@@ -117,6 +169,13 @@ public final class ModernTargetedHologram extends TargetedHologram {
         final int[] passengers = this.passengers();
         this.lastPassengers = passengers;
         playerManager.sendPacket(viewer, new WrapperPlayServerSetPassengers(this.target.getEntityId(), passengers));
+
+        final User user = playerManager.getUser(viewer);
+
+        if (user != null) {
+            final boolean pre1202 = user.getClientVersion().isOlderThan(ClientVersion.V_1_20_2);
+            this.asyncViewers.put(viewer.getUniqueId(), new ViewerSession(user, pre1202));
+        }
 
     }
 
@@ -164,45 +223,86 @@ public final class ModernTargetedHologram extends TargetedHologram {
 
     private void update(
         final @NotNull Player viewer,
-        final @NotNull List<Component> lines
+        final @NotNull List<Component> lines,
+        final boolean fullMetadata
     ) {
 
         final PlayerManager playerManager = PacketEvents.getAPI().getPlayerManager();
         final ClientVersion version = playerManager.getClientVersion(viewer);
-        final List<EntityData<?>> metadata = this.metadataFor(version, lines);
+        final boolean pre1202 = version.isOlderThan(ClientVersion.V_1_20_2);
+        final List<EntityData<?>> metadata = fullMetadata
+            ? this.fullMetadataFor(pre1202, lines)
+            : this.textMetadataFor(pre1202, lines);
         playerManager.sendPacket(viewer, new WrapperPlayServerEntityMetadata(this.entityId, metadata));
 
     }
 
-    private @NotNull List<EntityData<?>> metadataFor(
-        final @NotNull ClientVersion version,
+    private void ensureCachedText(
         final @NotNull List<Component> lines
     ) {
 
         if (this.cachedLines == null || (this.cachedLines != lines && !this.cachedLines.equals(lines))) {
             this.cachedLines = List.copyOf(lines);
             this.cachedText = Component.join(NEWLINE_JOIN, this.cachedLines);
-            this.cachedModernMetadata = null;
-            this.cachedLegacyDisplayMetadata = null;
+            this.cachedModernFullMetadata = null;
+            this.cachedLegacyFullMetadata = null;
+            this.cachedModernTextMetadata = null;
+            this.cachedLegacyTextMetadata = null;
         }
-
-        if (version.isOlderThan(ClientVersion.V_1_20_2)) {
-            if (this.cachedLegacyDisplayMetadata == null) {
-                this.cachedLegacyDisplayMetadata = this.buildMetadata(true, this.cachedText);
-            }
-
-            return this.cachedLegacyDisplayMetadata;
-        }
-
-        if (this.cachedModernMetadata == null) {
-            this.cachedModernMetadata = this.buildMetadata(false, this.cachedText);
-        }
-
-        return this.cachedModernMetadata;
 
     }
 
-    private @NotNull List<EntityData<?>> buildMetadata(
+    private @NotNull List<EntityData<?>> fullMetadataFor(
+        final boolean pre1202,
+        final @NotNull List<Component> lines
+    ) {
+
+        synchronized (this.metadataLock) {
+            this.ensureCachedText(lines);
+
+            if (pre1202) {
+                if (this.cachedLegacyFullMetadata == null) {
+                    this.cachedLegacyFullMetadata = this.buildFullMetadata(true, this.cachedText);
+                }
+
+                return this.cachedLegacyFullMetadata;
+            }
+
+            if (this.cachedModernFullMetadata == null) {
+                this.cachedModernFullMetadata = this.buildFullMetadata(false, this.cachedText);
+            }
+
+            return this.cachedModernFullMetadata;
+        }
+
+    }
+
+    private @NotNull List<EntityData<?>> textMetadataFor(
+        final boolean pre1202,
+        final @NotNull List<Component> lines
+    ) {
+
+        synchronized (this.metadataLock) {
+            this.ensureCachedText(lines);
+
+            if (pre1202) {
+                if (this.cachedLegacyTextMetadata == null) {
+                    this.cachedLegacyTextMetadata = List.of(new EntityData<>(22, EntityDataTypes.ADV_COMPONENT, this.cachedText));
+                }
+
+                return this.cachedLegacyTextMetadata;
+            }
+
+            if (this.cachedModernTextMetadata == null) {
+                this.cachedModernTextMetadata = List.of(new EntityData<>(23, EntityDataTypes.ADV_COMPONENT, this.cachedText));
+            }
+
+            return this.cachedModernTextMetadata;
+        }
+
+    }
+
+    private @NotNull List<EntityData<?>> buildFullMetadata(
         final boolean pre1202,
         final @NotNull Component text
     ) {
@@ -235,6 +335,7 @@ public final class ModernTargetedHologram extends TargetedHologram {
     ) {
 
         final UUID viewerId = viewer.getUniqueId();
+        this.asyncViewers.remove(viewerId);
         final boolean wasSpawned = this.spawnedFor.remove(viewerId);
         final boolean hadTeam = this.teamCreatedFor.remove(viewerId);
 
@@ -278,6 +379,13 @@ public final class ModernTargetedHologram extends TargetedHologram {
             viewer,
             new WrapperPlayServerTeams(this.teamName, WrapperPlayServerTeams.TeamMode.CREATE, info, this.target.getName())
         );
+
+    }
+
+    private record ViewerSession(
+        @NotNull User user,
+        boolean pre1202
+    ) {
 
     }
 

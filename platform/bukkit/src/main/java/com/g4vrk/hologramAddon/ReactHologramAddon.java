@@ -11,11 +11,14 @@ import com.g4vrk.hologramAddon.manager.HologramViewerManager;
 import com.g4vrk.react.api.addon.JavaAddon;
 import com.g4vrk.react.api.extension.environment.AddonEnvironment;
 import com.g4vrk.react.api.player.TrackedPlayer;
+import com.g4vrk.schedula.task.Task;
 import com.g4vrk.schedula.task.TickSchedule;
+import com.g4vrk.schedula.task.scheduler.TaskScheduler;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -29,13 +32,19 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class ReactHologramAddon extends JavaAddon {
 
+    private static final String VIEW_PERMISSION = "react.hologram.view";
+    private static final long PERMISSION_REFRESH_TICKS = 100L;
+
     private final HologramViewerManager viewerManager = new HologramViewerManager();
     private final Map<UUID, TargetedHologram> holograms = new ConcurrentHashMap<>();
+    private final Map<UUID, Task> viewerTasks = new ConcurrentHashMap<>();
     private @Nullable CompletableFuture<Void> pendingReload;
-    private boolean disabled;
+    private volatile boolean disabled;
 
     private volatile HologramFactory hologramFactory;
     private volatile HologramTextGenerator<TrackedPlayer> hologramTextGenerator;
+    private TaskScheduler<Player> playerScheduler;
+    private @Nullable HistoryEntryAddedListener historyListener;
     private HologramCommand command;
 
     @Override
@@ -49,17 +58,26 @@ public final class ReactHologramAddon extends JavaAddon {
                 configuration.createTeam()
         );
         this.hologramTextGenerator = configuration.textGenerator();
+        this.playerScheduler = environment.scheduler().mapEntity(environment.platform()::adaptPlayer);
 
-        environment.listeners().register(new ConnectionListener(this.viewerManager));
+        environment.listeners().register(new ConnectionListener(
+                this::trackViewer,
+                this::refreshViewerState,
+                this::untrackViewer
+        ));
         for (final Player player : Bukkit.getOnlinePlayers()) {
-            environment.scheduler().<Player>mapEntity(environment.platform()::adaptPlayer).scheduleEntity(player, () -> this.registerOnlineViewer(player), TickSchedule.instant());
+            this.trackViewer(player);
         }
-        environment.listeners().register(new HistoryEntryAddedListener(
-                this.viewerManager::receivers,
+
+        final HistoryEntryAddedListener listener = new HistoryEntryAddedListener(
+                this.viewerManager,
+                this.holograms::get,
                 this::hologram,
                 () -> this.hologramTextGenerator,
-                environment.scheduler().<Player>mapEntity(environment.platform()::adaptPlayer)
-        ));
+                this.playerScheduler
+        );
+        this.historyListener = listener;
+        environment.listeners().register(listener);
         environment.listeners().register(new HologramResyncListener(this::resync));
 
         this.command = new HologramCommand(
@@ -73,11 +91,68 @@ public final class ReactHologramAddon extends JavaAddon {
 
     }
 
-    private synchronized void registerOnlineViewer(final @NotNull Player player) {
+    private void trackViewer(
+        final @NotNull Player player
+    ) {
 
-        if (!this.disabled && player.isOnline()) {
-            this.viewerManager.add(player.getUniqueId());
+        if (this.disabled) {
+            return;
         }
+
+        final UUID uuid = player.getUniqueId();
+        final Task previous = this.viewerTasks.remove(uuid);
+
+        if (previous != null) {
+            previous.cancel();
+        }
+
+        this.refreshViewerState(player);
+        final Task scheduled = this.playerScheduler.scheduleEntity(player, task -> {
+            if (this.disabled || !player.isOnline()) {
+                task.cancel();
+                this.viewerTasks.remove(uuid, task);
+                return;
+            }
+
+            this.refreshViewerState(player);
+        }, TickSchedule.repeating(PERMISSION_REFRESH_TICKS, PERMISSION_REFRESH_TICKS));
+        this.viewerTasks.put(uuid, scheduled);
+
+        if (this.disabled && this.viewerTasks.remove(uuid, scheduled)) {
+            scheduled.cancel();
+        }
+
+    }
+
+    private void refreshViewerState(
+        final @NotNull Player player
+    ) {
+
+        if (this.disabled || !player.isOnline()) {
+            return;
+        }
+
+        final boolean permitted = player.hasPermission(VIEW_PERMISSION);
+        final UUID worldId = player.getWorld().getUID();
+        final boolean wasPermitted = this.viewerManager.update(player.getUniqueId(), permitted, worldId);
+
+        if (wasPermitted && !permitted) {
+            this.removeViewer(player);
+        }
+
+    }
+
+    private void untrackViewer(
+        final @NotNull UUID uuid
+    ) {
+
+        final Task task = this.viewerTasks.remove(uuid);
+
+        if (task != null) {
+            task.cancel();
+        }
+
+        this.viewerManager.remove(uuid);
 
     }
 
@@ -85,18 +160,29 @@ public final class ReactHologramAddon extends JavaAddon {
     public void onDisable() {
 
         final CompletableFuture<Void> reload;
+        final HistoryEntryAddedListener listener;
         synchronized (this) {
             this.disabled = true;
             reload = this.pendingReload;
             this.pendingReload = null;
+            listener = this.historyListener;
+            this.historyListener = null;
         }
         if (reload != null) {
             reload.cancel(false);
         }
+        if (listener != null) {
+            listener.close();
+        }
+
+        for (final Task task : this.viewerTasks.values()) {
+            task.cancel();
+        }
+        this.viewerTasks.clear();
 
         this.holograms.values().forEach(TargetedHologram::hide);
         this.holograms.clear();
-        this.viewerManager.receivers().clear();
+        this.viewerManager.clear();
 
     }
 
@@ -130,21 +216,29 @@ public final class ReactHologramAddon extends JavaAddon {
 
     }
 
-    private synchronized @Nullable TargetedHologram hologram(final @NotNull Player target) {
+    private @Nullable TargetedHologram hologram(final @NotNull Player target) {
 
-        if (this.disabled) {
-            return null;
+        final TargetedHologram existing = this.holograms.get(target.getUniqueId());
+
+        if (existing != null && !this.disabled) {
+            return existing;
         }
 
-        return this.holograms.computeIfAbsent(target.getUniqueId(), ignored -> {
-            final TargetedHologram hologram = this.hologramFactory.create(target);
-            environment().scheduler().<Player>mapEntity(environment().platform()::adaptPlayer).scheduleEntity(target, task -> {
-                if (!hologram.move()) {
-                    task.cancel();
-                }
-            }, TickSchedule.fixedRate(1));
-            return hologram;
-        });
+        synchronized (this) {
+            if (this.disabled) {
+                return null;
+            }
+
+            return this.holograms.computeIfAbsent(target.getUniqueId(), ignored -> {
+                final TargetedHologram hologram = this.hologramFactory.create(target);
+                this.playerScheduler.scheduleEntity(target, task -> {
+                    if (!hologram.move()) {
+                        task.cancel();
+                    }
+                }, TickSchedule.fixedRate(5));
+                return hologram;
+            });
+        }
 
     }
 
@@ -162,7 +256,7 @@ public final class ReactHologramAddon extends JavaAddon {
             return CompletableFuture.failedFuture(new IllegalStateException("Hologram addon is already reloading"));
         }
 
-        final CompletableFuture<Void> result = CompletableFuture.supplyAsync(this::load).thenAcceptAsync(this::applyReload, task -> environment().scheduler().<Player>mapEntity(environment().platform()::adaptPlayer).schedule(task, TickSchedule.instant()));
+        final CompletableFuture<Void> result = CompletableFuture.supplyAsync(this::load).thenAcceptAsync(this::applyReload, task -> this.playerScheduler.schedule(task, TickSchedule.instant()));
         this.pendingReload = result;
         result.whenComplete((ignored, failure) -> {
             if (failure != null && !result.isCancelled()) {
