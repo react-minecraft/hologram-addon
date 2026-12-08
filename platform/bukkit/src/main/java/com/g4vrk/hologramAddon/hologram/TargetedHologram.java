@@ -26,6 +26,8 @@ public abstract class TargetedHologram implements Hologram {
     private boolean displayed;
     private boolean closed;
     private long revision;
+    private Set<Player> tracked = Set.of();
+    private long trackedAt = Long.MIN_VALUE;
 
     protected TargetedHologram(
         final @NotNull Player target
@@ -38,6 +40,31 @@ public abstract class TargetedHologram implements Hologram {
     public final synchronized long nextRevision() {
 
         return ++this.revision;
+
+    }
+
+    /**
+     * Tells whether the viewer tracks this hologram's target.
+     *
+     * <p>The server copies its tracker set on every call, so the copy is reused for a short time.
+     * A change of tracking becomes visible after at most {@code maxAgeNanos}. Must be called on
+     * the target's entity scheduler.</p>
+     *
+     * @since 1.3.0
+     */
+    public final synchronized boolean trackedBy(
+        final @NotNull Player viewer,
+        final long maxAgeNanos
+    ) {
+
+        final long now = System.nanoTime();
+
+        if (now - this.trackedAt >= maxAgeNanos || this.trackedAt == Long.MIN_VALUE) {
+            this.tracked = this.target.getTrackedPlayers();
+            this.trackedAt = now;
+        }
+
+        return this.tracked.contains(viewer);
 
     }
 
