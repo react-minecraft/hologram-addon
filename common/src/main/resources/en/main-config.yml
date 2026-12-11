@@ -14,6 +14,10 @@ settings:
     history:
       separator: " "
 
+    statistic:
+      # How many latest checks avg/max/min cover (0 = whole retained history)
+      window: 5
+
   text-display:
     y-offset: 2.45
     text-scale: 0.65

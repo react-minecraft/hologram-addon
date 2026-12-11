@@ -24,6 +24,9 @@ import java.util.regex.Pattern;
 /**
  * Renders hologram lines from a player's retained inference history.
  *
+ * <p>Statistics (average, max, min probability) cover only the last {@code statistic.window}
+ * history entries; a window of {@code 0} covers the whole retained history.</p>
+ *
  * <p>Supports {@code {statistic:avg-probability[:colored]}}, {@code max-probability},
  * {@code min-probability} and {@code {history:last-N}}.</p>
  */
@@ -38,6 +41,7 @@ public final class ReactHologramTextGenerator implements HologramTextGenerator<T
     private final Component historySeparator;
     private final CompiledLine[] compiledLines;
     private final boolean usesStatistic;
+    private final int statisticWindow;
 
     public ReactHologramTextGenerator(
         final @NotNull ReactHologramTextConfiguration config,
@@ -45,6 +49,7 @@ public final class ReactHologramTextGenerator implements HologramTextGenerator<T
     ) {
 
         this.text = text;
+        this.statisticWindow = config.statisticWindow();
         this.probabilityFormat = config.probabilityFormat();
         this.historySeparator = this.renderStatic(config.historySeparator());
 
@@ -72,7 +77,7 @@ public final class ReactHologramTextGenerator implements HologramTextGenerator<T
     ) {
 
         final List<HistoryEntry> history = player.history();
-        final Statistic statistic = this.usesStatistic ? Statistic.of(history) : Statistic.EMPTY;
+        final Statistic statistic = this.usesStatistic ? Statistic.of(history, this.statisticWindow) : Statistic.EMPTY;
         final List<Component> result = new ArrayList<>(this.compiledLines.length);
 
         for (final CompiledLine line : this.compiledLines) {
@@ -381,25 +386,30 @@ public final class ReactHologramTextGenerator implements HologramTextGenerator<T
         private static final Statistic EMPTY = new Statistic(0.0D, 0.0D, 0.0D);
 
         private static @NotNull Statistic of(
-            final @NotNull List<HistoryEntry> history
+            final @NotNull List<HistoryEntry> history,
+            final int window
         ) {
 
-            if (history.isEmpty()) {
+            final int size = history.size();
+
+            if (size == 0) {
                 return EMPTY;
             }
+
+            final int start = window > 0 ? Math.max(0, size - window) : 0;
 
             double sum = 0.0D;
             double max = Double.NEGATIVE_INFINITY;
             double min = Double.POSITIVE_INFINITY;
 
-            for (final HistoryEntry entry : history) {
-                final double value = entry.probability();
+            for (int index = start; index < size; index++) {
+                final double value = history.get(index).probability();
                 sum += value;
                 max = Math.max(max, value);
                 min = Math.min(min, value);
             }
 
-            return new Statistic(sum / history.size(), max, min);
+            return new Statistic(sum / (size - start), max, min);
 
         }
 

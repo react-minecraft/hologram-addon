@@ -45,6 +45,8 @@ settings:
     lines:
       - "<white>ᴀᴠɢ ᴘʀᴏʙ </white>{statistic:avg-probability:colored}"
       - "{history:last-5}"
+    statistic:
+      window: 5 # последние N проверок для avg/max/min; 0 — вся история
   text-display:
     y-offset: 2.45
     text-scale: 0.65

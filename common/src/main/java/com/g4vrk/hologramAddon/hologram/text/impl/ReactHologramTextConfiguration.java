@@ -21,6 +21,7 @@ public final class ReactHologramTextConfiguration {
     private final List<String> lines;
     private final String probabilityFormat;
     private final String historySeparator;
+    private final int statisticWindow;
 
     public ReactHologramTextConfiguration(
         final @NotNull ConfigurationNode node
@@ -29,6 +30,7 @@ public final class ReactHologramTextConfiguration {
         this.lines = readLines(node.node("lines"));
         this.probabilityFormat = validateFormat(node.node("format", "probability").getString("0.000%"));
         this.historySeparator = node.node("history", "separator").getString(" ");
+        this.statisticWindow = Math.max(0, node.node("statistic", "window").getInt(5));
 
     }
 
@@ -47,6 +49,17 @@ public final class ReactHologramTextConfiguration {
     public @NotNull String historySeparator() {
 
         return this.historySeparator;
+
+    }
+
+    /**
+     * Returns how many latest checks statistics cover; {@code 0} means the whole retained history.
+     *
+     * @return statistic window size
+     */
+    public int statisticWindow() {
+
+        return this.statisticWindow;
 
     }
 
