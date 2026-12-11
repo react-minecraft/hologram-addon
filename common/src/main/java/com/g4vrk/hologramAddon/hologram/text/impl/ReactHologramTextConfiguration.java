@@ -16,7 +16,7 @@ import java.util.Locale;
 @ApiStatus.Internal
 public final class ReactHologramTextConfiguration {
 
-    private static final List<String> DEFAULT_LINES = List.of("<gray>ᴀᴠɢ ᴘʀᴏʙ </gray>{statistic:avg-probability:colored}<gray> | ᴍᴀx ᴘʀᴏʙ </gray>{statistic:max-probability:colored}", "{history:last-5}");
+    private static final List<String> DEFAULT_LINES = List.of("<gray>ᴀᴠɢ </gray>{statistic:avg-probability:colored}<gray> | ᴍᴀx </gray>{statistic:max-probability:colored}", "{history:last-5}");
 
     private final List<String> lines;
     private final String probabilityFormat;

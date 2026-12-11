@@ -4,7 +4,7 @@ settings:
 
   text:
     lines:
-      - "<white>СРЕД. </white>{statistic:avg-probability:colored}<gray> | <white>МАКС. </white>{statistic:max-probability:colored}"
+      - "<white>ᴀᴠɢ </white>{statistic:avg-probability:colored}<gray> | <white>ᴍᴀx </white>{statistic:max-probability:colored}"
       - "{history:last-5}"
 
     format:
@@ -15,7 +15,7 @@ settings:
       separator: " "
 
     statistic:
-      # Сколько последних проверок учитывать в СРЕД./МАКС./МИН. (0 = вся история)
+      # Сколько последних проверок учитывать в ᴀᴠɢ/ᴍᴀx/ᴍɪɴ (0 = вся история)
       window: 5
 
   text-display:

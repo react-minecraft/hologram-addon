@@ -4,7 +4,7 @@ settings:
 
   text:
     lines:
-      - "<white>ᴀᴠɢ ᴘʀᴏʙ </white>{statistic:avg-probability:colored}<gray> | <white>ᴍᴀx ᴘʀᴏʙ </white>{statistic:max-probability:colored}"
+      - "<white>ᴀᴠɢ </white>{statistic:avg-probability:colored}<gray> | <white>ᴍᴀx </white>{statistic:max-probability:colored}"
       - "{history:last-5}"
 
     format:
