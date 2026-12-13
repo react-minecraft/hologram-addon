@@ -1,5 +1,6 @@
 package com.g4vrk.hologramAddon;
 
+import com.g4vrk.hologramAddon.command.FocusCommand;
 import com.g4vrk.hologramAddon.command.HologramCommand;
 import com.g4vrk.hologramAddon.hologram.TargetedHologram;
 import com.g4vrk.hologramAddon.hologram.factory.HologramFactory;
@@ -46,6 +47,7 @@ public final class ReactHologramAddon extends JavaAddon {
     private TaskScheduler<Player> playerScheduler;
     private @Nullable HistoryEntryAddedListener historyListener;
     private HologramCommand command;
+    private FocusCommand focus;
 
     @Override
     public void onEnable() {
@@ -88,6 +90,46 @@ public final class ReactHologramAddon extends JavaAddon {
                 configuration.main()
         );
         this.command.register(environment.commands());
+        this.focus = new FocusCommand(environment, this.viewerManager, this::refreshFocus, configuration.main());
+
+    }
+
+    private void refreshFocus(
+        final @NotNull UUID viewerId,
+        final @Nullable UUID targetId
+    ) {
+
+        final Player viewer = Bukkit.getPlayer(viewerId);
+        final HistoryEntryAddedListener listener = this.historyListener;
+        if (viewer == null || listener == null || this.disabled) {
+            return;
+        }
+        refreshViewerState(viewer);
+        for (final Map.Entry<UUID, TargetedHologram> entry : this.holograms.entrySet()) {
+            final UUID id = entry.getKey();
+            final TargetedHologram hologram = entry.getValue();
+            if (targetId == null) {
+                final TrackedPlayer tracked = environment().players().get(id);
+                if (tracked != null) {
+                    listener.refresh(tracked);
+                }
+            } else if (!id.equals(targetId) && hologram.hasActiveViewer(viewerId)) {
+                final Player owner = Bukkit.getPlayer(id);
+                if (owner != null) {
+                    this.playerScheduler.scheduleEntity(owner, () -> {
+                        if (!this.viewerManager.visible(viewerId, id)) {
+                            hologram.removeViewer(viewer);
+                        }
+                    }, TickSchedule.instant());
+                }
+            }
+        }
+        if (targetId != null) {
+            final TrackedPlayer target = environment().players().get(targetId);
+            if (target != null) {
+                listener.refresh(target);
+            }
+        }
 
     }
 
@@ -272,6 +314,7 @@ public final class ReactHologramAddon extends JavaAddon {
         if (this.disabled) {
             return;
         }
+        this.focus.reload(configuration.main());
         this.command.reload(configuration.main());
         this.holograms.values().forEach(TargetedHologram::hide);
         this.holograms.clear();

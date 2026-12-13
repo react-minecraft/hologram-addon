@@ -1,18 +1,27 @@
+# ── React • Hologram  /  Staff view ───────────────────────
+#
+#   /react hologram focus <player>   — show this player only
+#   /react hologram focus           — clear selection
+#   /react hologram reload          — apply settings
+#
+# Focus is available on Bukkit. Selection lasts until logout.
+
 settings:
 
   create-team: false
 
   text:
     lines:
-      - "<white>ᴀᴠɢ </white>{statistic:avg-probability:colored}<gray> | <white>ᴍᴀx </white>{statistic:max-probability:colored}"
-      - "{history:last-5}"
+      - "<color:#5EEAD4>◆</color> <white>Avg</white> {statistic:avg-probability:colored} <dark_gray>│</dark_gray> <white>Peak</white> {statistic:max-probability:colored}"
+      - "<dark_gray>‹</dark_gray> {history:last-5} <dark_gray>›</dark_gray>"
 
     format:
-      probability: "0.000%"
+      probability: "0.0%"
 
 
     history:
       separator: " "
+      empty: "<color:#8BE2D6>◇</color> <gray>No checks yet</gray>"
 
     statistic:
       # How many latest checks avg/max/min cover (0 = whole retained history)
@@ -28,6 +37,15 @@ settings:
   armor-stand:
     y-offset: 0.38
     line-spacing: 0.26
+
+# ── Personal feedback ──────────────────────────────────
+focus:
+  selected:
+    - "[msg] <color:#5EEAD4>◆ <white>Focused <color:#99F6E4>{target}"
+    - "[sound] ui.button.click;0.55;1.25"
+  cleared:
+    - "[msg] <color:#5EEAD4>◆ <white>All targets visible"
+    - "[sound] ui.button.click;0.55;0.9"
 
 reload:
 

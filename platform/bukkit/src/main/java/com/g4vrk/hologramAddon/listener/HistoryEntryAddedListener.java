@@ -77,7 +77,17 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
             return;
         }
 
-        final TrackedPlayer player = event.check().player();
+        this.refresh(event.check().player());
+
+    }
+
+    public void refresh(
+        final @NotNull TrackedPlayer player
+    ) {
+
+        if (this.closed || this.viewerManager.receivers().isEmpty()) {
+            return;
+        }
         final UUID targetId = player.uniqueId();
 
         if (this.pending.put(targetId, player) != null) {
@@ -127,6 +137,10 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
             boolean needsSync = !fresh;
 
             for (final UUID viewerId : viewers) {
+                if (!this.viewerManager.visible(viewerId, targetId)) {
+                    needsSync |= existing.hasActiveViewer(viewerId);
+                    continue;
+                }
                 if (existing.hasActiveViewer(viewerId)) {
                     if (!existing.tryAsyncUpdateViewer(viewerId, lines, revision)) {
                         needsSync = true;
@@ -195,7 +209,7 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
                         }
 
                         final UUID viewerWorld = this.viewerManager.worldOf(viewerId);
-                        final boolean permitted = this.viewerManager.receivers().contains(viewerId);
+                        final boolean permitted = this.viewerManager.visible(viewerId, targetId);
                         final boolean visible = permitted
                             && viewerWorld != null
                             && targetWorld.equals(viewerWorld)
@@ -225,11 +239,12 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
                     }
 
                     this.scheduler.scheduleEntity(viewer, () -> {
-                        final boolean permitted = viewer.isOnline() && this.viewerManager.receivers().contains(viewerId);
+                        final boolean permitted = viewer.isOnline() && viewer.hasPermission("react.hologram.view");
                         final UUID viewerWorld = viewer.getWorld().getUID();
                         final boolean tracking = viewer.equals(target) || viewer.getTrackedPlayers().contains(target);
                         this.scheduler.scheduleEntity(target, () -> {
-                            final boolean visible = permitted && tracking && target.isOnline() && target.getWorld().getUID().equals(viewerWorld);
+                            final boolean visible = permitted && this.viewerManager.visible(viewerId, targetId)
+                                && tracking && target.isOnline() && target.getWorld().getUID().equals(viewerWorld);
                             hologram.updateViewer(viewer, visible, lines, revision);
                         }, TickSchedule.instant());
                     }, TickSchedule.instant());

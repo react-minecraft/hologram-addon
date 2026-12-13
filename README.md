@@ -36,6 +36,9 @@
 |---|---|
 | `/react hologram reload` | `react.hologram.reload` |
 | `/react hologram resync [игроки]` | `react.hologram.resync` |
+| `/react hologram focus [игрок]` | `react.hologram.view`, сборка Bukkit 2.0.0 |
+
+На Paper и Leaf команда `/react hologram focus Nori` оставит для наблюдателя одну цель. Повторный вызов без аргумента возвращает общий режим. Фокус не меняет отображение у коллег и не отменяет ограничения видимости. При выходе наблюдателя или цели выбор сбрасывается. Текст и звук подтверждения меняются в `focus.selected` и `focus.cleared`. В `focus.selected` доступна подстановка `{target}`.
 
 ## Конфиг
 

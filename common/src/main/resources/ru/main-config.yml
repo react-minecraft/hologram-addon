@@ -1,18 +1,27 @@
+# ── React • Hologram  /  Наблюдение ───────────────────────
+#
+#   /react hologram focus <игрок>   — только выбранная цель
+#   /react hologram focus           — сбросить выбор
+#   /react hologram reload          — применить настройки
+#
+# Фокус доступен в Bukkit. Выбор хранится до выхода игрока.
+
 settings:
 
   create-team: false
 
   text:
     lines:
-      - "<white>ᴀᴠɢ </white>{statistic:avg-probability:colored}<gray> | <white>ᴍᴀx </white>{statistic:max-probability:colored}"
-      - "{history:last-5}"
+      - "<color:#5EEAD4>◆</color> <white>Сред.</white> {statistic:avg-probability:colored} <dark_gray>│</dark_gray> <white>Пик</white> {statistic:max-probability:colored}"
+      - "<dark_gray>‹</dark_gray> {history:last-5} <dark_gray>›</dark_gray>"
 
     format:
-      probability: "0.000%"
+      probability: "0.0%"
 
 
     history:
       separator: " "
+      empty: "<color:#8BE2D6>◇</color> <gray>Проверок ещё нет</gray>"
 
     statistic:
       # Сколько последних проверок учитывать в ᴀᴠɢ/ᴍᴀx/ᴍɪɴ (0 = вся история)
@@ -28,6 +37,15 @@ settings:
   armor-stand:
     y-offset: 0.38
     line-spacing: 0.26
+
+# ── Личные уведомления ──────────────────────────────────
+focus:
+  selected:
+    - "[msg] <color:#5EEAD4>◆ <white>В фокусе <color:#99F6E4>{target}"
+    - "[sound] ui.button.click;0.55;1.25"
+  cleared:
+    - "[msg] <color:#5EEAD4>◆ <white>Снова видны все цели"
+    - "[sound] ui.button.click;0.55;0.9"
 
 reload:
 

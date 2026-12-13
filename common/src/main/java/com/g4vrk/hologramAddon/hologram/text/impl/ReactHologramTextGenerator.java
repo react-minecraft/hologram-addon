@@ -39,6 +39,7 @@ public final class ReactHologramTextGenerator implements HologramTextGenerator<T
     private final TextFormatter text;
     private final String probabilityFormat;
     private final Component historySeparator;
+    private final List<Component> emptyHistory;
     private final CompiledLine[] compiledLines;
     private final boolean usesStatistic;
     private final int statisticWindow;
@@ -49,6 +50,7 @@ public final class ReactHologramTextGenerator implements HologramTextGenerator<T
     ) {
 
         this.text = text;
+        this.emptyHistory = List.of(text.format(config.emptyHistory()));
         this.statisticWindow = config.statisticWindow();
         this.probabilityFormat = config.probabilityFormat();
         this.historySeparator = this.renderStatic(config.historySeparator());
@@ -77,6 +79,9 @@ public final class ReactHologramTextGenerator implements HologramTextGenerator<T
     ) {
 
         final List<HistoryEntry> history = player.history();
+        if (history.isEmpty()) {
+            return this.emptyHistory;
+        }
         final Statistic statistic = this.usesStatistic ? Statistic.of(history, this.statisticWindow) : Statistic.EMPTY;
         final List<Component> result = new ArrayList<>(this.compiledLines.length);
 

@@ -16,6 +16,30 @@ public final class HologramViewerManager {
 
     private final ConcurrentHashMap<UUID, ViewerState> states = new ConcurrentHashMap<>();
     private final Set<UUID> permitted = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, UUID> focus = new ConcurrentHashMap<>();
+
+    public void focus(
+        final @NotNull UUID viewer,
+        final @Nullable UUID target
+    ) {
+
+        if (target == null) {
+            this.focus.remove(viewer);
+        } else {
+            this.focus.put(viewer, target);
+        }
+
+    }
+
+    public boolean visible(
+        final @NotNull UUID viewer,
+        final @NotNull UUID target
+    ) {
+
+        final UUID selected = this.focus.get(viewer);
+        return this.permitted.contains(viewer) && (selected == null || selected.equals(target));
+
+    }
 
     /**
      * Records a player's permission and world state, returning whether they were previously permitted.
@@ -37,6 +61,7 @@ public final class HologramViewerManager {
             this.permitted.add(uuid);
         } else {
             this.permitted.remove(uuid);
+            this.focus.remove(uuid);
         }
 
         return previous != null && previous.permitted();
@@ -48,6 +73,8 @@ public final class HologramViewerManager {
     ) {
 
         this.states.remove(uuid);
+        this.focus.remove(uuid);
+        this.focus.values().removeIf(uuid::equals);
         return this.permitted.remove(uuid);
 
     }
@@ -55,6 +82,7 @@ public final class HologramViewerManager {
     public void clear() {
 
         this.states.clear();
+        this.focus.clear();
         this.permitted.clear();
 
     }
