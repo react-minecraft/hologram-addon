@@ -7,6 +7,8 @@ import com.g4vrk.react.api.event.EventPriority;
 import com.g4vrk.react.api.event.bus.Subscribe;
 import com.g4vrk.react.api.event.check.InferenceResultEvent;
 import com.g4vrk.react.api.player.TrackedPlayer;
+import com.g4vrk.react.api.player.registry.TrackedPlayerRegistry;
+import com.g4vrk.schedula.task.Task;
 import com.g4vrk.schedula.task.TickSchedule;
 import com.g4vrk.schedula.task.scheduler.TaskScheduler;
 import net.kyori.adventure.text.Component;
@@ -19,12 +21,16 @@ import org.jetbrains.annotations.Nullable;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
+
+import static com.g4vrk.hologramAddon.hologram.TargetedHologram.TRACKING_TTL_NANOS;
 
 /**
  * Updates a player's hologram when a new model result reaches their history.
@@ -36,15 +42,15 @@ import java.util.function.Supplier;
 public final class HistoryEntryAddedListener implements AutoCloseable {
 
     private static final boolean LEGACY_TRACKING = legacyTracking();
-    private static final long TRACKING_TTL_NANOS = 2_000_000_000L;
 
     private final HologramViewerManager viewerManager;
+    private final TrackedPlayerRegistry players;
     private final Function<UUID, @Nullable TargetedHologram> existingHologram;
-    private final Function<Player, @Nullable TargetedHologram> hologramFactory;
+    private final BiFunction<Player, HologramTextGenerator<TrackedPlayer>, @Nullable TargetedHologram> hologramFactory;
     private final Supplier<HologramTextGenerator<TrackedPlayer>> hologramTextGeneratorSupplier;
     private final TaskScheduler<Player> scheduler;
     private final ConcurrentHashMap<UUID, TrackedPlayer> pending = new ConcurrentHashMap<>();
-    private final Set<UUID> pendingSync = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, CompletableFuture<Task>> pendingSync = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
         final Thread thread = new Thread(runnable, "React-Hologram");
         thread.setDaemon(true);
@@ -54,13 +60,15 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
 
     public HistoryEntryAddedListener(
         final @NotNull HologramViewerManager viewerManager,
+        final @NotNull TrackedPlayerRegistry players,
         final @NotNull Function<UUID, @Nullable TargetedHologram> existingHologram,
-        final @NotNull Function<Player, @Nullable TargetedHologram> hologramFactory,
+        final @NotNull BiFunction<Player, HologramTextGenerator<TrackedPlayer>, @Nullable TargetedHologram> hologramFactory,
         final @NotNull Supplier<HologramTextGenerator<TrackedPlayer>> hologramTextGeneratorSupplier,
         final @NotNull TaskScheduler<Player> scheduler
     ) {
 
         this.viewerManager = viewerManager;
+        this.players = players;
         this.existingHologram = existingHologram;
         this.hologramFactory = hologramFactory;
         this.hologramTextGeneratorSupplier = hologramTextGeneratorSupplier;
@@ -90,9 +98,16 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
         }
         final UUID targetId = player.uniqueId();
 
-        if (this.pending.put(targetId, player) != null) {
+        if (this.players.get(targetId) != player || this.pending.put(targetId, player) != null) {
             return;
         }
+        this.submit(targetId);
+
+    }
+
+    private void submit(
+        final @NotNull UUID targetId
+    ) {
 
         try {
             this.executor.execute(() -> this.process(targetId));
@@ -102,12 +117,30 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
 
     }
 
+    public void discard(
+        final @NotNull UUID targetId
+    ) {
+
+        this.pending.remove(targetId);
+        final CompletableFuture<Task> scheduled = this.pendingSync.remove(targetId);
+        if (scheduled != null) {
+            scheduled.thenAccept(Task::cancel);
+        }
+
+    }
+
+    public void reset() {
+
+        this.pending.clear();
+        this.pendingSync.keySet().forEach(this::discard);
+
+    }
+
     @Override
     public void close() {
 
         this.closed = true;
-        this.pending.clear();
-        this.pendingSync.clear();
+        this.reset();
         this.executor.shutdown();
 
     }
@@ -116,9 +149,12 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
         final @NotNull UUID targetId
     ) {
 
+        if (this.pendingSync.containsKey(targetId)) {
+            return;
+        }
         final TrackedPlayer player = this.pending.remove(targetId);
 
-        if (player == null || this.closed) {
+        if (player == null || this.closed || this.players.get(targetId) != player) {
             return;
         }
 
@@ -128,11 +164,15 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
             return;
         }
 
-        final List<Component> lines = this.hologramTextGeneratorSupplier.get().generate(player);
+        final HologramTextGenerator<TrackedPlayer> generator = this.hologramTextGeneratorSupplier.get();
         final TargetedHologram existing = this.existingHologram.apply(targetId);
+        final List<Component> lines = generator.generate(player);
+        if (this.closed || this.players.get(targetId) != player || this.hologramTextGeneratorSupplier.get() != generator) {
+            return;
+        }
 
+        final long revision = existing == null ? -1L : existing.nextRevision();
         if (!LEGACY_TRACKING && existing != null && !existing.isClosed()) {
-            final long revision = existing.nextRevision();
             final boolean fresh = existing.hasFreshTracking(TRACKING_TTL_NANOS);
             boolean needsSync = !fresh;
 
@@ -157,40 +197,47 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
             if (!needsSync) {
                 return;
             }
-
-            final Player target = (Player) player.platform().handle();
-            this.scheduleSyncVisibility(targetId, target, lines, List.copyOf(viewers), revision);
-            return;
         }
 
-        final Player target = (Player) player.platform().handle();
-        this.scheduleSyncVisibility(targetId, target, lines, List.copyOf(viewers), -1L);
+        this.scheduleSyncVisibility(player, generator, existing, lines, revision);
 
     }
 
     private void scheduleSyncVisibility(
-        final @NotNull UUID targetId,
-        final @NotNull Player target,
+        final @NotNull TrackedPlayer player,
+        final @NotNull HologramTextGenerator<TrackedPlayer> generator,
+        final @Nullable TargetedHologram existing,
         final @NotNull List<Component> lines,
-        final @NotNull List<UUID> viewerIds,
         final long existingRevision
     ) {
 
-        if (this.closed || !this.pendingSync.add(targetId)) {
+        final UUID targetId = player.uniqueId();
+        final CompletableFuture<Task> scheduled = new CompletableFuture<>();
+        if (this.pendingSync.putIfAbsent(targetId, scheduled) != null) {
+            return;
+        }
+
+        if (this.closed || this.players.get(targetId) != player || this.viewerManager.worldOf(targetId) == null
+                || this.hologramTextGeneratorSupplier.get() != generator) {
+            this.release(targetId, scheduled);
             return;
         }
 
         try {
-            this.scheduler.scheduleEntity(target, () -> {
-                this.pendingSync.remove(targetId);
-
-                if (this.closed || !target.isOnline()) {
+            final Player target = (Player) player.platform().handle();
+            final Task task = this.scheduler.scheduleEntity(target, () -> {
+                if (!this.release(targetId, scheduled) || this.closed || !target.isOnline()
+                        || this.players.get(targetId) != player) {
                     return;
                 }
 
-                final TargetedHologram hologram = this.hologramFactory.apply(target);
+                final Set<UUID> viewerIds = this.viewerManager.receivers();
+                if (viewerIds.isEmpty()) {
+                    return;
+                }
 
-                if (hologram == null) {
+                final TargetedHologram hologram = existing == null ? this.hologramFactory.apply(target, generator) : existing;
+                if (hologram == null || hologram.isClosed()) {
                     return;
                 }
 
@@ -204,27 +251,17 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
                         final Player viewer = Bukkit.getPlayer(viewerId);
 
                         if (viewer == null || !viewer.isOnline()) {
-                            this.viewerManager.remove(viewerId);
                             continue;
                         }
 
-                        final UUID viewerWorld = this.viewerManager.worldOf(viewerId);
-                        final boolean permitted = this.viewerManager.visible(viewerId, targetId);
-                        final boolean visible = permitted
-                            && viewerWorld != null
-                            && targetWorld.equals(viewerWorld)
-                            && hologram.trackedBy(viewer, TRACKING_TTL_NANOS);
-                        final boolean active = hologram.hasActiveViewer(viewerId);
-
-                        if (visible && active) {
-                            continue;
+                        synchronized (hologram) {
+                            final boolean visible = this.viewerManager.visible(viewerId, targetId)
+                                && targetWorld.equals(this.viewerManager.worldOf(viewerId))
+                                && hologram.trackedBy(viewer, TRACKING_TTL_NANOS);
+                            if (visible || hologram.hasActiveViewer(viewerId)) {
+                                hologram.updateViewer(viewer, visible, lines, revision);
+                            }
                         }
-
-                        if (!visible && !active) {
-                            continue;
-                        }
-
-                        hologram.updateViewer(viewer, visible, lines, revision);
                     }
 
                     return;
@@ -234,7 +271,6 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
                     final Player viewer = Bukkit.getPlayer(viewerId);
 
                     if (viewer == null || !viewer.isOnline()) {
-                        this.viewerManager.remove(viewerId);
                         continue;
                     }
 
@@ -245,15 +281,36 @@ public final class HistoryEntryAddedListener implements AutoCloseable {
                         this.scheduler.scheduleEntity(target, () -> {
                             final boolean visible = permitted && this.viewerManager.visible(viewerId, targetId)
                                 && tracking && target.isOnline() && target.getWorld().getUID().equals(viewerWorld);
-                            hologram.updateViewer(viewer, visible, lines, revision);
+                            if (visible || hologram.hasActiveViewer(viewerId)) {
+                                hologram.updateViewer(viewer, visible, lines, revision);
+                            }
                         }, TickSchedule.instant());
                     }, TickSchedule.instant());
                 }
             }, TickSchedule.instant());
+            scheduled.complete(task);
+            if (task.isCancelled()) {
+                this.release(targetId, scheduled);
+            }
         } catch (final RuntimeException failure) {
-            this.pendingSync.remove(targetId);
+            this.release(targetId, scheduled);
             throw failure;
         }
+
+    }
+
+    private boolean release(
+        final @NotNull UUID targetId,
+        final @NotNull CompletableFuture<Task> scheduled
+    ) {
+
+        if (!this.pendingSync.remove(targetId, scheduled)) {
+            return false;
+        }
+        if (!this.closed && this.pending.containsKey(targetId)) {
+            this.submit(targetId);
+        }
+        return true;
 
     }
 

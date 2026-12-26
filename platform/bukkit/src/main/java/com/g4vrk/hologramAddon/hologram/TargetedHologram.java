@@ -1,5 +1,6 @@
 package com.g4vrk.hologramAddon.hologram;
 
+import com.g4vrk.schedula.task.Task;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
@@ -8,6 +9,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -21,6 +23,8 @@ import java.util.concurrent.atomic.AtomicLong;
 @ApiStatus.Internal
 public abstract class TargetedHologram implements Hologram {
 
+    public static final long TRACKING_TTL_NANOS = 2_000_000_000L;
+
     private final Set<Player> viewers = new ObjectOpenHashSet<>();
     private final Set<UUID> activeViewerIds = ConcurrentHashMap.newKeySet();
     private final Map<UUID, Long> revisions = new HashMap<>();
@@ -30,6 +34,7 @@ public abstract class TargetedHologram implements Hologram {
     protected final UUID targetId;
 
     private boolean displayed;
+    private @Nullable Task movement;
     private volatile boolean hasViewers;
     private volatile boolean closed;
     private volatile @Nullable UUID targetWorldId;
@@ -42,6 +47,18 @@ public abstract class TargetedHologram implements Hologram {
 
         this.target = target;
         this.targetId = target.getUniqueId();
+
+    }
+
+    public final synchronized void attachMovement(
+        final @NotNull Task movement
+    ) {
+
+        if (this.closed) {
+            movement.cancel();
+            return;
+        }
+        this.movement = movement;
 
     }
 
@@ -211,7 +228,8 @@ public abstract class TargetedHologram implements Hologram {
             return;
         }
 
-        if (revision < this.revisions.getOrDefault(uuid, 0L)) {
+        final long previous = this.revisions.getOrDefault(uuid, 0L);
+        if (revision < previous || (visible && revision == previous)) {
             return;
         }
 
@@ -235,12 +253,13 @@ public abstract class TargetedHologram implements Hologram {
     }
 
     public final synchronized void removeViewer(
-        final @NotNull Player viewer
+        final @NotNull Player viewer,
+        final boolean disconnecting
     ) {
 
         final UUID uuid = viewer.getUniqueId();
 
-        if (viewer.isOnline()) {
+        if (!disconnecting && viewer.isOnline()) {
             this.revisions.put(uuid, this.revisionCounter.incrementAndGet());
         } else {
             this.revisions.remove(uuid);
@@ -261,6 +280,10 @@ public abstract class TargetedHologram implements Hologram {
     public final synchronized void hide() {
 
         this.closed = true;
+        if (this.movement != null) {
+            this.movement.cancel();
+            this.movement = null;
+        }
 
         if (!this.displayed) {
             this.viewers.clear();
@@ -297,6 +320,10 @@ public abstract class TargetedHologram implements Hologram {
                 return false;
             }
 
+            if (this.trackedAt != Long.MIN_VALUE && !this.hasFreshTracking(TRACKING_TTL_NANOS)) {
+                this.pruneViewers();
+            }
+
             this.prepareMove();
 
             for (final Player viewer : this.viewers) {
@@ -305,6 +332,25 @@ public abstract class TargetedHologram implements Hologram {
 
             return true;
         }
+
+    }
+
+    private void pruneViewers() {
+
+        this.refreshTracking(TRACKING_TTL_NANOS);
+        final Iterator<Player> iterator = this.viewers.iterator();
+        while (iterator.hasNext()) {
+            final Player viewer = iterator.next();
+            final UUID viewerId = viewer.getUniqueId();
+            if (viewerId.equals(this.targetId) || this.trackedIds.contains(viewerId)) {
+                continue;
+            }
+            iterator.remove();
+            this.activeViewerIds.remove(viewerId);
+            this.revisions.remove(viewerId);
+            this.hideFrom(viewer);
+        }
+        this.hasViewers = !this.viewers.isEmpty();
 
     }
 

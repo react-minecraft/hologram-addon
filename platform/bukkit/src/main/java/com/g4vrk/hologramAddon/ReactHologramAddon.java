@@ -21,6 +21,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,7 +46,7 @@ public final class ReactHologramAddon extends JavaAddon {
     private volatile HologramFactory hologramFactory;
     private volatile HologramTextGenerator<TrackedPlayer> hologramTextGenerator;
     private TaskScheduler<Player> playerScheduler;
-    private @Nullable HistoryEntryAddedListener historyListener;
+    private volatile @Nullable HistoryEntryAddedListener historyListener;
     private HologramCommand command;
     private FocusCommand focus;
 
@@ -63,16 +64,17 @@ public final class ReactHologramAddon extends JavaAddon {
         this.playerScheduler = environment.scheduler().mapEntity(environment.platform()::adaptPlayer);
 
         environment.listeners().register(new ConnectionListener(
-                this::trackViewer,
+                player -> this.trackViewer(player, true),
                 this::refreshViewerState,
                 this::untrackViewer
         ));
         for (final Player player : Bukkit.getOnlinePlayers()) {
-            this.trackViewer(player);
+            this.trackViewer(player, false);
         }
 
         final HistoryEntryAddedListener listener = new HistoryEntryAddedListener(
                 this.viewerManager,
+                environment.players(),
                 this.holograms::get,
                 this::hologram,
                 () -> this.hologramTextGenerator,
@@ -114,14 +116,7 @@ public final class ReactHologramAddon extends JavaAddon {
                     listener.refresh(tracked);
                 }
             } else if (!id.equals(targetId) && hologram.hasActiveViewer(viewerId)) {
-                final Player owner = Bukkit.getPlayer(id);
-                if (owner != null) {
-                    this.playerScheduler.scheduleEntity(owner, () -> {
-                        if (!this.viewerManager.visible(viewerId, id)) {
-                            hologram.removeViewer(viewer);
-                        }
-                    }, TickSchedule.instant());
-                }
+                hologram.removeViewer(viewer, false);
             }
         }
         if (targetId != null) {
@@ -134,7 +129,8 @@ public final class ReactHologramAddon extends JavaAddon {
     }
 
     private void trackViewer(
-        final @NotNull Player player
+        final @NotNull Player player,
+        final boolean joining
     ) {
 
         if (this.disabled) {
@@ -142,13 +138,10 @@ public final class ReactHologramAddon extends JavaAddon {
         }
 
         final UUID uuid = player.getUniqueId();
-        final Task previous = this.viewerTasks.remove(uuid);
-
-        if (previous != null) {
-            previous.cancel();
+        if (joining) {
+            this.refreshViewerState(player);
         }
 
-        this.refreshViewerState(player);
         final Task scheduled = this.playerScheduler.scheduleEntity(player, task -> {
             if (this.disabled || !player.isOnline()) {
                 task.cancel();
@@ -157,10 +150,19 @@ public final class ReactHologramAddon extends JavaAddon {
             }
 
             this.refreshViewerState(player);
-        }, TickSchedule.repeating(PERMISSION_REFRESH_TICKS, PERMISSION_REFRESH_TICKS));
-        this.viewerTasks.put(uuid, scheduled);
+        }, TickSchedule.repeating(joining ? PERMISSION_REFRESH_TICKS : 1L, PERMISSION_REFRESH_TICKS));
+        if (joining) {
+            final Task previous = this.viewerTasks.put(uuid, scheduled);
+            if (previous != null) {
+                previous.cancel();
+            }
+        } else if (this.viewerTasks.putIfAbsent(uuid, scheduled) != null) {
+            scheduled.cancel();
+            return;
+        }
 
-        if (this.disabled && this.viewerTasks.remove(uuid, scheduled)) {
+        if ((this.disabled || scheduled.isCancelled() || (!joining && Bukkit.getPlayer(uuid) != player))
+                && this.viewerTasks.remove(uuid, scheduled)) {
             scheduled.cancel();
         }
 
@@ -195,6 +197,10 @@ public final class ReactHologramAddon extends JavaAddon {
         }
 
         this.viewerManager.remove(uuid);
+        final HistoryEntryAddedListener listener = this.historyListener;
+        if (listener != null) {
+            listener.discard(uuid);
+        }
 
     }
 
@@ -242,8 +248,9 @@ public final class ReactHologramAddon extends JavaAddon {
 
     private void removeViewer(final @NotNull Player player) {
 
+        final boolean disconnecting = this.viewerManager.worldOf(player.getUniqueId()) == null;
         for (final TargetedHologram hologram : this.holograms.values()) {
-            hologram.removeViewer(player);
+            hologram.removeViewer(player, disconnecting);
         }
 
     }
@@ -258,29 +265,25 @@ public final class ReactHologramAddon extends JavaAddon {
 
     }
 
-    private @Nullable TargetedHologram hologram(final @NotNull Player target) {
+    private synchronized @Nullable TargetedHologram hologram(
+        final @NotNull Player target,
+        final @NotNull HologramTextGenerator<TrackedPlayer> generator
+    ) {
 
-        final TargetedHologram existing = this.holograms.get(target.getUniqueId());
-
-        if (existing != null && !this.disabled) {
-            return existing;
+        if (this.disabled || this.hologramTextGenerator != generator) {
+            return null;
         }
 
-        synchronized (this) {
-            if (this.disabled) {
-                return null;
-            }
-
-            return this.holograms.computeIfAbsent(target.getUniqueId(), ignored -> {
-                final TargetedHologram hologram = this.hologramFactory.create(target);
-                this.playerScheduler.scheduleEntity(target, task -> {
-                    if (!hologram.move()) {
-                        task.cancel();
-                    }
-                }, TickSchedule.fixedRate(5));
-                return hologram;
-            });
-        }
+        return this.holograms.computeIfAbsent(target.getUniqueId(), ignored -> {
+            final TargetedHologram hologram = this.hologramFactory.create(target);
+            final Task movement = this.playerScheduler.scheduleEntity(target, task -> {
+                if (!hologram.move()) {
+                    task.cancel();
+                }
+            }, TickSchedule.fixedRate(5));
+            hologram.attachMovement(movement);
+            return hologram;
+        });
 
     }
 
@@ -316,6 +319,7 @@ public final class ReactHologramAddon extends JavaAddon {
         }
         this.focus.reload(configuration.main());
         this.command.reload(configuration.main());
+        final Set<UUID> targets = Set.copyOf(this.holograms.keySet());
         this.holograms.values().forEach(TargetedHologram::hide);
         this.holograms.clear();
         this.hologramFactory = new HologramFactory(
@@ -324,6 +328,16 @@ public final class ReactHologramAddon extends JavaAddon {
                 configuration.createTeam()
         );
         this.hologramTextGenerator = configuration.textGenerator();
+        final HistoryEntryAddedListener listener = this.historyListener;
+        if (listener != null) {
+            listener.reset();
+            for (final UUID targetId : targets) {
+                final TrackedPlayer player = environment().players().get(targetId);
+                if (player != null) {
+                    listener.refresh(player);
+                }
+            }
+        }
 
     }
 

@@ -42,7 +42,7 @@ final class MinestomDisplayManager {
 
     }
 
-    void clear() {
+    synchronized void clear() {
 
         this.displays.values().forEach(Entity::remove);
         this.displays.clear();
@@ -51,27 +51,34 @@ final class MinestomDisplayManager {
 
     void update(final @NotNull TrackedPlayer trackedPlayer) {
 
-        if (this.disabled.getAsBoolean()) {
+        if (this.disabled.getAsBoolean() || this.environment.players().get(trackedPlayer.uniqueId()) != trackedPlayer) {
             return;
         }
 
         final PlatformPlayer platformPlayer = trackedPlayer.platform();
         final Player target = platformPlayer.unwrap(Player.class);
-        if (target == null || !platformPlayer.online()) {
+        if (target == null || !platformPlayer.online() || target.getInstance() == null) {
             return;
         }
-        final var lines = this.settings.get().textGenerator().generate(trackedPlayer);
-        if (lines.isEmpty()) {
-            remove(target.getUuid());
-            return;
-        }
-
+        final HologramConfiguration configuration = this.settings.get();
+        final var lines = configuration.textGenerator().generate(trackedPlayer);
         final Component text = Component.join(JoinConfiguration.newlines(), lines);
-        final Entity display = this.displays.computeIfAbsent(target.getUuid(), ignored -> create(target, text));
+        final Entity display;
+        synchronized (this) {
+            if (this.disabled.getAsBoolean() || this.settings.get() != configuration
+                    || this.environment.players().get(target.getUuid()) != trackedPlayer) {
+                return;
+            }
+            if (lines.isEmpty()) {
+                this.remove(target.getUuid());
+                return;
+            }
+            display = this.displays.computeIfAbsent(target.getUuid(), ignored -> create(target, text));
+        }
         final TextDisplayMeta metadata = (TextDisplayMeta) display.getEntityMeta();
         metadata.setText(text);
-        metadata.setShadow(this.settings.get().modern().shadow());
-        metadata.setBackgroundColor(this.settings.get().modern().backgroundColor());
+        metadata.setShadow(configuration.modern().shadow());
+        metadata.setBackgroundColor(configuration.modern().backgroundColor());
         display.teleport(position(target));
         updateViewers(display, target);
 
@@ -119,12 +126,50 @@ final class MinestomDisplayManager {
 
     }
 
-    void remove(final @NotNull UUID uuid) {
+    void disconnect(
+        final @NotNull Player player
+    ) {
+
+        this.remove(player.getUuid());
+        for (final Entity display : this.displays.values()) {
+            display.removeViewer(player);
+        }
+
+    }
+
+    void spawn(
+        final @NotNull Player player
+    ) {
+
+        final UUID uuid = player.getUuid();
+        final boolean hadDisplay = this.remove(uuid);
+        final PlatformPlayer viewer = this.environment.platform().player(uuid);
+        final boolean permitted = viewer != null && viewer.online() && viewer.hasPermission("react.hologram.view");
+        for (final Entity display : this.displays.values()) {
+            display.removeViewer(player);
+            if (permitted && player.getInstance() != null && display.getInstance() == player.getInstance()) {
+                display.addViewer(player);
+            }
+        }
+        if (hadDisplay) {
+            final TrackedPlayer tracked = this.environment.players().get(uuid);
+            if (tracked != null) {
+                this.update(tracked);
+            }
+        }
+
+    }
+
+    synchronized boolean remove(
+        final @NotNull UUID uuid
+    ) {
 
         final Entity display = this.displays.remove(uuid);
-        if (display != null) {
-            display.remove();
+        if (display == null) {
+            return false;
         }
+        display.remove();
+        return true;
 
     }
 

@@ -167,7 +167,9 @@ public final class ModernTargetedHologram extends TargetedHologram {
         );
 
         final int[] passengers = this.passengers();
-        this.lastPassengers = passengers;
+        if (this.spawnedFor.size() == 1) {
+            this.lastPassengers = passengers;
+        }
         playerManager.sendPacket(viewer, new WrapperPlayServerSetPassengers(this.target.getEntityId(), passengers));
 
         final User user = playerManager.getUser(viewer);

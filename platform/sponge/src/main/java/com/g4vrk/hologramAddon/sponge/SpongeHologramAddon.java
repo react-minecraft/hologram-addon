@@ -97,7 +97,7 @@ public final class SpongeHologramAddon extends JavaAddon {
 
     private void update(final @NotNull TrackedPlayer tracked) {
 
-        if (this.disabled || !tracked.platform().online()) {
+        if (this.disabled || environment().players().get(tracked.uniqueId()) != tracked || !tracked.platform().online()) {
             return;
         }
         final ServerPlayer target = tracked.platform().unwrap(ServerPlayer.class);
@@ -106,13 +106,21 @@ public final class SpongeHologramAddon extends JavaAddon {
         }
         final List<Component> lines = this.settings.textGenerator().generate(tracked);
         if (lines.isEmpty()) {
-            final SpongeDisplay removed = this.displays.remove(target.uniqueId());
-            if (removed != null) {
-                removed.hide();
-            }
+            this.removeDisplay(target.uniqueId());
             return;
         }
         this.displays.computeIfAbsent(target.uniqueId(), ignored -> new SpongeDisplay(environment(), () -> this.settings, target)).update(lines);
+
+    }
+
+    private void removeDisplay(
+        final @NotNull UUID targetId
+    ) {
+
+        final SpongeDisplay removed = this.displays.remove(targetId);
+        if (removed != null) {
+            removed.hide();
+        }
 
     }
 
@@ -182,6 +190,7 @@ public final class SpongeHologramAddon extends JavaAddon {
 
             event.profile().ifPresent(profile -> {
                 final UUID uuid = profile.uniqueId();
+                removeDisplay(uuid);
                 for (final SpongeDisplay display : displays.values()) {
                     display.forget(uuid);
                 }

@@ -55,7 +55,7 @@ public final class FabricDisplayRenderer {
     public void close() {
 
         for (final DisplayState display : this.displays.values()) {
-            for (final UUID viewerId : Set.copyOf(display.viewers)) {
+            for (final UUID viewerId : display.viewers) {
                 final PlatformPlayer viewer = this.environment.platform().player(viewerId);
                 if (viewer != null) {
                     destroy(viewer, display);
@@ -85,7 +85,7 @@ public final class FabricDisplayRenderer {
 
     public void update(final @NotNull TrackedPlayer trackedPlayer) {
 
-        if (this.disabled.getAsBoolean()) {
+        if (this.disabled.getAsBoolean() || this.environment.players().get(trackedPlayer.uniqueId()) != trackedPlayer) {
             return;
         }
         final PlatformPlayer platformPlayer = trackedPlayer.platform();
@@ -153,7 +153,7 @@ public final class FabricDisplayRenderer {
                 }
             }
         }
-        for (final UUID viewerId : Set.copyOf(display.viewers)) {
+        for (final UUID viewerId : display.viewers) {
             if (!visible.contains(viewerId)) {
                 final PlatformPlayer viewer = this.environment.platform().player(viewerId);
                 if (viewer != null) {
@@ -248,15 +248,12 @@ public final class FabricDisplayRenderer {
 
     public void removeViewer(final @NotNull UUID viewerId) {
 
+        final PlatformPlayer viewer = this.environment.platform().player(viewerId);
         for (final DisplayState display : this.displays.values()) {
-            if (display.viewers.remove(viewerId)) {
-                final PlatformPlayer viewer = this.environment.platform().player(viewerId);
-                if (viewer != null) {
-                    PacketEvents.getAPI().getPlayerManager().sendPacket(
-                            viewer.unwrap(ServerPlayer.class),
-                            new WrapperPlayServerDestroyEntities(display.entityId)
-                    );
-                }
+            if (viewer == null) {
+                display.viewers.remove(viewerId);
+            } else {
+                destroy(viewer, display);
             }
         }
 
@@ -268,7 +265,7 @@ public final class FabricDisplayRenderer {
         if (display == null) {
             return;
         }
-        for (final UUID viewerId : Set.copyOf(display.viewers)) {
+        for (final UUID viewerId : display.viewers) {
             final PlatformPlayer viewer = this.environment.platform().player(viewerId);
             if (viewer != null) {
                 destroy(viewer, display);
@@ -282,6 +279,9 @@ public final class FabricDisplayRenderer {
             final @NotNull DisplayState display
     ) {
 
+        if (!display.viewers.remove(viewer.uniqueId())) {
+            return;
+        }
         final ServerPlayer nativeViewer = viewer.unwrap(ServerPlayer.class);
         if (nativeViewer != null) {
             PacketEvents.getAPI().getPlayerManager().sendPacket(
@@ -289,7 +289,6 @@ public final class FabricDisplayRenderer {
                     new WrapperPlayServerDestroyEntities(display.entityId)
             );
         }
-        display.viewers.remove(viewer.uniqueId());
 
     }
 

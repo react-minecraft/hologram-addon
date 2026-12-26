@@ -12,6 +12,7 @@ import com.g4vrk.schedula.task.TickSchedule;
 import net.minestom.server.event.EventListener;
 import net.minestom.server.event.player.PlayerDisconnectEvent;
 import net.minestom.server.event.player.PlayerMoveEvent;
+import net.minestom.server.event.player.PlayerSpawnEvent;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.concurrent.CompletableFuture;
@@ -45,7 +46,10 @@ public final class MinestomHologramAddon extends JavaAddon {
                 .handler(this.displays::move)
                 .build());
         environment().listeners().register(EventListener.builder(PlayerDisconnectEvent.class)
-                .handler(event -> this.displays.remove(event.getPlayer().getUuid()))
+                .handler(event -> this.displays.disconnect(event.getPlayer()))
+                .build());
+        environment().listeners().register(EventListener.builder(PlayerSpawnEvent.class)
+                .handler(event -> this.displays.spawn(event.getPlayer()))
                 .build());
 
     }

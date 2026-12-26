@@ -36,7 +36,7 @@ public final class VersionedTargetedHologram extends TargetedHologram {
     }
 
     @Override
-    public boolean tryAsyncUpdateViewer(
+    public synchronized boolean tryAsyncUpdateViewer(
         final @NotNull UUID viewerId,
         final @NotNull List<Component> lines,
         final long revision
